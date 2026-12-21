@@ -63,8 +63,6 @@ class GamingHubBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(TempVoicePanelView())
-        if not self.status_loop.is_running():
-            self.status_loop.start()
 
 
 bot = GamingHubBot()
@@ -409,6 +407,8 @@ async def status_loop():
 @bot.event
 async def on_ready():
     print(f"Giriş yapıldı: {bot.user} ({bot.user.id})")
+    if not status_loop.is_running():
+        status_loop.start()
     if not bot.synced:
         try:
             await bot.tree.sync()
