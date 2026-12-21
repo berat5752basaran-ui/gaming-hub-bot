@@ -1,4 +1,6 @@
+import json
 import os
+import random
 import time
 from threading import Thread
 
@@ -16,6 +18,7 @@ TEMP_VOICE_CATEGORY_ID = 1584533021627777187
 PANEL_CHANNEL_ID = 1584533044885323868
 REPORT_LOG_CHANNEL_ID = 1584533267078578227
 STATUS_CHANNEL_ID = 1584533528522006740
+GAMES_CHANNEL_ID = 1584650534936256624
 
 STAFF_ROLE_IDS = [
     1584272086392897608,
@@ -24,6 +27,11 @@ STAFF_ROLE_IDS = [
 EDIT_STATUS_MESSAGE = True
 DELETE_REPORT_COMMAND_MESSAGE = False
 START_TIME = time.time()
+
+SCORES_FILE = "scores.json"
+START_POINTS = 100
+ACTIVE_GUESS_GAMES: dict[int, tuple[int, int]] = {}  # channel_id: (secret_number, attempts)
+ACTIVE_QUIZ_CHANNELS: set[int] = set()
 
 # ==========================================
 # FLASK KEEP-ALIVE (Render + UptimeRobot)
@@ -44,6 +52,49 @@ def run_web():
 def keep_alive():
     t = Thread(target=run_web, daemon=True)
     t.start()
+
+
+# ==========================================
+# PUAN SİSTEMİ (JSON)
+# ==========================================
+def load_scores() -> dict[str, int]:
+    if not os.path.exists(SCORES_FILE):
+        return {}
+    try:
+        with open(SCORES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return {str(k): int(v) for k, v in data.items()}
+    except Exception:
+        return {}
+
+
+def save_scores(data: dict[str, int]) -> None:
+    try:
+        with open(SCORES_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def ensure_user(user_id: int, scores: dict[str, int]) -> int:
+    key = str(user_id)
+    if key not in scores:
+        scores[key] = START_POINTS
+        save_scores(scores)
+    return scores[key]
+
+
+def add_points(user_id: int, delta: int) -> int:
+    scores = load_scores()
+    current = ensure_user(user_id, scores)
+    new_val = max(0, current + delta)
+    scores[str(user_id)] = new_val
+    save_scores(scores)
+    return new_val
+
+
+def is_games_channel(ctx: commands.Context) -> bool:
+    return ctx.channel.id == GAMES_CHANNEL_ID
 
 
 # ==========================================
@@ -318,6 +369,267 @@ async def rapor_cmd(ctx: commands.Context, member: discord.Member):
 
 
 # ==========================================
+# OYUNLAR & PUAN SİSTEMİ (YALNIZCA GAMES_CHANNEL_ID)
+# ==========================================
+TKM_CHOICES = {"tas": "Taş", "kagit": "Kağıt", "makas": "Makas"}
+
+
+class TKMView(discord.ui.View):
+    def __init__(self, author_id: int):
+        super().__init__(timeout=60)
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.channel_id != GAMES_CHANNEL_ID:
+            await interaction.response.send_message(
+                "Oyunlar sadece oyun kanalında oynanabilir.", ephemeral=True
+            )
+            return False
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Bu oyunu sadece başlatan kişi oynayabilir.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def resolve(self, interaction: discord.Interaction, user_pick: str):
+        bot_pick = random.choice(["tas", "kagit", "makas"])
+        beats = {"tas": "makas", "kagit": "tas", "makas": "kagit"}
+
+        if user_pick == bot_pick:
+            sonuc = "Berabere!"
+            delta = 0
+        elif beats[user_pick] == bot_pick:
+            sonuc = "Kazandın! (+15 puan)"
+            delta = 15
+        else:
+            sonuc = "Kaybettin! (-5 puan)"
+            delta = -5
+
+        new_pts = add_points(interaction.user.id, delta)
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+        await interaction.response.edit_message(
+            content=(
+                f"Sen: **{TKM_CHOICES[user_pick]}** | Bot: **{TKM_CHOICES[bot_pick]}**\n"
+                f"**{sonuc}** • Güncel puanın: **{new_pts}**"
+            ),
+            view=self,
+        )
+
+    @discord.ui.button(label="🪨 Taş", style=discord.ButtonStyle.secondary)
+    async def tas_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.resolve(interaction, "tas")
+
+    @discord.ui.button(label="📄 Kağıt", style=discord.ButtonStyle.secondary)
+    async def kagit_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.resolve(interaction, "kagit")
+
+    @discord.ui.button(label="✂️ Makas", style=discord.ButtonStyle.secondary)
+    async def makas_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.resolve(interaction, "makas")
+
+
+@bot.command(name="tkm")
+@commands.check(is_games_channel)
+async def tkm_cmd(ctx: commands.Context):
+    scores = load_scores()
+    ensure_user(ctx.author.id, scores)
+    await ctx.reply(
+        f"{ctx.author.mention} bir seçim yap:",
+        view=TKMView(ctx.author.id),
+        mention_author=False,
+    )
+
+
+@bot.command(name="tahmin")
+@commands.check(is_games_channel)
+async def tahmin_cmd(ctx: commands.Context):
+    ch_id = ctx.channel.id
+    if ch_id in ACTIVE_GUESS_GAMES:
+        await ctx.reply("Bu kanalda zaten aktif bir sayı tahmini oyunu var.", mention_author=False)
+        return
+    secret = random.randint(1, 100)
+    ACTIVE_GUESS_GAMES[ch_id] = (secret, 0)
+    await ctx.reply(
+        "1–100 arası sayı tuttum! Direkt sohbete sayı yazarak tahmin et (örnek: `42`).",
+        mention_author=False,
+    )
+
+
+@bot.command(name="düello", aliases=["duello"])
+@commands.check(is_games_channel)
+async def duello_cmd(ctx: commands.Context, rakip: discord.Member):
+    if rakip.bot or rakip.id == ctx.author.id:
+        await ctx.reply("Geçerli bir rakip etiketle.", mention_author=False)
+        return
+
+    scores = load_scores()
+    ensure_user(ctx.author.id, scores)
+    ensure_user(rakip.id, scores)
+
+    hp1, hp2 = 100, 100
+    lines = []
+    turn = 0
+    while hp1 > 0 and hp2 > 0 and turn < 12:
+        turn += 1
+        dmg1 = random.randint(12, 28)
+        hp2 = max(0, hp2 - dmg1)
+        lines.append(f"Tur {turn}: {ctx.author.mention} → {rakip.mention} **-{dmg1} HP**")
+        if hp2 == 0:
+            break
+        dmg2 = random.randint(12, 28)
+        hp1 = max(0, hp1 - dmg2)
+        lines.append(f"Tur {turn}: {rakip.mention} → {ctx.author.mention} **-{dmg2} HP**")
+
+    if hp1 >= hp2:
+        winner, loser = ctx.author, rakip
+    else:
+        winner, loser = rakip, ctx.author
+
+    w_pts = add_points(winner.id, 25)
+    add_points(loser.id, -10)
+
+    embed = discord.Embed(
+        title="⚔️ Düello Sonucu",
+        description="\n".join(lines[-8:]),
+        color=discord.Color.gold(),
+    )
+    embed.add_field(name="Kazanan", value=f"{winner.mention} (+25 puan, toplam {w_pts})", inline=False)
+    await ctx.reply(embed=embed, mention_author=False)
+
+
+@bot.command(name="coinflip", aliases=["cf"])
+@commands.check(is_games_channel)
+async def coinflip_cmd(ctx: commands.Context, bahis: int = 20):
+    scores = load_scores()
+    pts = ensure_user(ctx.author.id, scores)
+    if bahis <= 0 or bahis > pts:
+        await ctx.reply(f"Geçerli bir bahis gir (puanın: **{pts}**).", mention_author=False)
+        return
+
+    win = random.choice([True, False])
+    side = "Yazı" if win else "Tura"
+    new_pts = add_points(ctx.author.id, bahis if win else -bahis)
+    durum = f"Kazandın! **+{bahis}**" if win else f"Kaybettin! **-{bahis}**"
+    await ctx.reply(f"🪙 **{side}** — {durum} • Güncel puan: **{new_pts}**", mention_author=False)
+
+
+@bot.command(name="rulet")
+@commands.check(is_games_channel)
+async def rulet_cmd(ctx: commands.Context, secim: str, bahis: int = 25):
+    secim = secim.lower()
+    if secim not in {"kirmizi", "siyah", "yesil"}:
+        await ctx.reply("Kullanım: `!rulet kirmizi|siyah|yesil <bahis>`", mention_author=False)
+        return
+
+    scores = load_scores()
+    pts = ensure_user(ctx.author.id, scores)
+    if bahis <= 0 or bahis > pts:
+        await ctx.reply(f"Geçerli bir bahis gir (puanın: **{pts}**).", mention_author=False)
+        return
+
+    roll = random.choices(["kirmizi", "siyah", "yesil"], weights=[47, 47, 6], k=1)[0]
+    if secim == roll:
+        carpan = 10 if roll == "yesil" else 2
+        kazanc = bahis * (carpan - 1)
+        new_pts = add_points(ctx.author.id, kazanc)
+        await ctx.reply(
+            f"🎡 Top **{roll}** geldi! Kazandın (**+{kazanc}** puan) • Güncel: **{new_pts}**",
+            mention_author=False,
+        )
+    else:
+        new_pts = add_points(ctx.author.id, -bahis)
+        await ctx.reply(
+            f"🎡 Top **{roll}** geldi. Kaybettin (**-{bahis}** puan) • Güncel: **{new_pts}**",
+            mention_author=False,
+        )
+
+
+QUIZ_BANK = [
+    ("Valorant'ta Spike'ı kuran tarafa ne denir?", ["saldıran", "saldiran", "attacker"]),
+    ("CS2'de bombanın kod adı nedir?", ["c4"]),
+    ("Discord botlarında slash komut senkronu hangi metotla yapılır?", ["sync"]),
+    ("Türkiye'nin başkenti neresidir?", ["ankara"]),
+]
+
+
+@bot.command(name="quiz")
+@commands.check(is_games_channel)
+async def quiz_cmd(ctx: commands.Context):
+    ch_id = ctx.channel.id
+    if ch_id in ACTIVE_QUIZ_CHANNELS:
+        await ctx.reply("Bu kanalda zaten aktif bir quiz var.", mention_author=False)
+        return
+
+    question, answers = random.choice(QUIZ_BANK)
+    ACTIVE_QUIZ_CHANNELS.add(ch_id)
+    await ctx.reply(f"🧠 **Quiz:** {question} *(30 sn içinde ilk doğru cevap +20 puan)*", mention_author=False)
+
+    def check(m: discord.Message) -> bool:
+        return (
+            m.channel.id == ch_id
+            and not m.author.bot
+            and m.content.strip().lower() in answers
+        )
+
+    try:
+        winner_msg = await bot.wait_for("message", timeout=30.0, check=check)
+        new_pts = add_points(winner_msg.author.id, 20)
+        await winner_msg.reply(
+            f"Doğru! {winner_msg.author.mention} **+20 puan** kazandı (toplam: **{new_pts}**).",
+            mention_author=False,
+        )
+    except TimeoutError:
+        await ctx.send(f"Süre doldu! Doğru cevap: **{answers[0]}**")
+    finally:
+        ACTIVE_QUIZ_CHANNELS.discard(ch_id)
+
+
+@bot.command(name="puan")
+@commands.check(is_games_channel)
+async def puan_cmd(ctx: commands.Context, member: discord.Member | None = None):
+    target = member or ctx.author
+    scores = load_scores()
+    pts = ensure_user(target.id, scores)
+    await ctx.reply(f"{target.mention} puanı: **{pts}**", mention_author=False)
+
+
+@bot.command(name="top")
+@commands.check(is_games_channel)
+async def top_cmd(ctx: commands.Context):
+    scores = load_scores()
+    if not scores:
+        await ctx.reply("Henüz puan kaydı yok.", mention_author=False)
+        return
+
+    sirali = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:5]
+    lines = []
+    for i, (uid, pts) in enumerate(sirali, start=1):
+        member = ctx.guild.get_member(int(uid)) if ctx.guild else None
+        name = member.mention if member else f"`{uid}`"
+        lines.append(f"**{i}.** {name} — **{pts}** puan")
+
+    embed = discord.Embed(
+        title=f"🏆 {GUILD_NAME} • Puan Sıralaması",
+        description="\n".join(lines),
+        color=discord.Color.purple(),
+    )
+    await ctx.reply(embed=embed, mention_author=False)
+
+
+@bot.event
+async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+    if isinstance(error, commands.CheckFailure):
+        return
+    if isinstance(error, commands.CommandNotFound):
+        return
+    raise error
+
+
+# ==========================================
 # DİĞER KOMUTLAR & OTO-YANIT
 # ==========================================
 @bot.command(name="panel")
@@ -359,8 +671,27 @@ async def on_message(message: discord.Message):
     if message.author.bot:
         return
 
-    if message.content.strip().lower() == "sa":
+    content = message.content.strip().lower()
+    if content == "sa":
         await message.reply(f"Aleyküm selam {message.author.mention}", mention_author=False)
+
+    # Aktif !tahmin oyunu kontrolü (yalnızca oyun kanalı)
+    ch_id = message.channel.id
+    if ch_id == GAMES_CHANNEL_ID and ch_id in ACTIVE_GUESS_GAMES and content.isdigit():
+        secret, attempts = ACTIVE_GUESS_GAMES[ch_id]
+        guess = int(content)
+        attempts += 1
+        if guess == secret:
+            del ACTIVE_GUESS_GAMES[ch_id]
+            new_pts = add_points(message.author.id, 30)
+            await message.reply(
+                f"🎯 Bildin! Sayı **{secret}**'ti ({attempts}. deneme). **+30 puan** • Toplam: **{new_pts}**",
+                mention_author=False,
+            )
+        else:
+            ACTIVE_GUESS_GAMES[ch_id] = (secret, attempts)
+            ipucu = "Daha büyük" if guess < secret else "Daha küçük"
+            await message.reply(f"{ipucu} bir sayı dene.", mention_author=False)
 
     await bot.process_commands(message)
 
