@@ -22,6 +22,7 @@ STAFF_ROLE_IDS = [
 ]
 
 EDIT_STATUS_MESSAGE = True
+DELETE_REPORT_COMMAND_MESSAGE = False
 START_TIME = time.time()
 
 # ==========================================
@@ -181,73 +182,122 @@ async def on_voice_state_update(
 
 
 # ==========================================
-# RAPOR SİSTEMİ (MODAL + /rapor + !rapor)
+# RAPOR SİSTEMİ (!rapor -> Yönlendirme | /rapor -> Sebep Yaz -> Modal -> Log)
 # ==========================================
-class ReportModal(discord.ui.Modal, title="Kullanıcı Raporla"):
+async def send_report_embed(
+    guild: discord.Guild | None,
+    target: discord.Member,
+    reporter: discord.abc.User,
+    reason: str,
+) -> bool:
+    if guild is None:
+        return False
+    log_channel = guild.get_channel(REPORT_LOG_CHANNEL_ID)
+    if not isinstance(log_channel, discord.TextChannel):
+        return False
+
+    embed = discord.Embed(
+        title="Yeni Kullanıcı Raporu",
+        color=discord.Color.red(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(
+        name="Raporlanan",
+        value=f"{target.mention} (`{target.id}`)",
+        inline=False,
+    )
+    embed.add_field(
+        name="Raporlayan",
+        value=f"{reporter.mention} (`{reporter.id}`)",
+        inline=False,
+    )
+    embed.add_field(name="Sebep", value=reason, inline=False)
+    await log_channel.send(embed=embed)
+    return True
+
+
+class ReportReasonModal(discord.ui.Modal, title="Rapor Sebebi"):
     reason = discord.ui.TextInput(
-        label="Sebep",
-        placeholder="Örn: Küfür, reklam, toksiklik, spam...",
+        label="Sebep ne?",
+        placeholder="Rapor sebebini buraya yaz...",
         style=discord.TextStyle.paragraph,
         required=True,
-        min_length=3,
+        min_length=2,
         max_length=500,
     )
 
-    def __init__(self, target: discord.Member):
+    def __init__(
+        self,
+        target: discord.Member,
+        source_message: discord.Message | None = None,
+    ):
         super().__init__()
         self.target = target
+        self.source_message = source_message
 
     async def on_submit(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        if guild is None:
-            return
-
-        log_channel = guild.get_channel(REPORT_LOG_CHANNEL_ID)
-        if not isinstance(log_channel, discord.TextChannel):
+        ok = await send_report_embed(
+            interaction.guild,
+            self.target,
+            interaction.user,
+            self.reason.value.strip(),
+        )
+        if not ok:
             await interaction.response.send_message(
                 "Rapor log kanalı bulunamadı.", ephemeral=True
             )
             return
 
-        embed = discord.Embed(
-            title="Yeni Kullanıcı Raporu",
-            color=discord.Color.red(),
-            timestamp=discord.utils.utcnow(),
-        )
-        embed.add_field(
-            name="Raporlanan",
-            value=f"{self.target.mention} (`{self.target.id}`)",
-            inline=False,
-        )
-        embed.add_field(
-            name="Raporlayan",
-            value=f"{interaction.user.mention} (`{interaction.user.id}`)",
-            inline=False,
-        )
-        embed.add_field(name="Sebep", value=self.reason.value, inline=False)
+        if DELETE_REPORT_COMMAND_MESSAGE and self.source_message is not None:
+            try:
+                await self.source_message.delete()
+            except (discord.Forbidden, discord.NotFound):
+                pass
 
-        await log_channel.send(embed=embed)
         await interaction.response.send_message(
-            f"{self.target.mention} için raporun yetkililere iletildi.", ephemeral=True
+            "Rapor gönderildi.", ephemeral=True
         )
 
 
-class OpenReportView(discord.ui.View):
-    def __init__(self, target: discord.Member, author_id: int):
+class ReportPromptView(discord.ui.View):
+    def __init__(
+        self,
+        target: discord.Member,
+        author_id: int,
+        source_message: discord.Message | None = None,
+    ):
         super().__init__(timeout=180)
         self.target = target
         self.author_id = author_id
+        self.source_message = source_message
 
     @discord.ui.button(label="Sebep Yaz", style=discord.ButtonStyle.danger)
-    async def open_modal(
+    async def write_reason(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
         if interaction.user.id != self.author_id:
             await interaction.response.send_message(
-                "Bu kutuyu sadece komutu yazan kişi açabilir.", ephemeral=True
+                "Bu rapor formunu sadece komutu yazan kişi açabilir.",
+                ephemeral=True,
             )
             return
-        await interaction.response.send_modal(ReportModal(self.target))
+        await interaction.response.send_modal(
+            ReportReasonModal(self.target, source_message=self.source_message)
+        )
+
+
+@bot.command(name="rapor")
+async def rapor_cmd(ctx: commands.Context, member: discord.Member):
+    if member.bot:
+        await ctx.reply("Botları raporlayamazsın.", mention_author=False)
+        return
+
+    await ctx.reply(
+        f"{ctx.author.mention} sebep girmek için **`/rapor kullanici:{member.mention}`** yaz; "
+        "sadece sana görünen kutu açılacak.",
+        mention_author=False,
+        delete_after=12,
+    )
 
 
 @bot.tree.command(name="rapor", description="Bir kullanıcıyı sebep yazarak raporla")
@@ -258,49 +308,12 @@ async def rapor_slash(interaction: discord.Interaction, kullanici: discord.Membe
         )
         return
 
-    view = OpenReportView(kullanici, interaction.user.id)
+    view = ReportPromptView(kullanici, interaction.user.id)
     await interaction.response.send_message(
-        f"**{kullanici.mention}** için rapor formunu açmak için **Sebep Yaz** butonuna bas.",
+        f"**{kullanici.mention}** için sebep ne? Aşağıdaki **Sebep Yaz** butonuna bas.",
         view=view,
         ephemeral=True,
     )
-
-
-@bot.command(name="rapor")
-async def rapor_prefix(
-    ctx: commands.Context, member: discord.Member, *, sebep: str | None = None
-):
-    try:
-        await ctx.message.delete()
-    except discord.Forbidden:
-        pass
-
-    if sebep is None:
-        await ctx.send(
-            f"{ctx.author.mention} Sebebi doğrudan yaz: `!rapor @kişi sebep` veya kutu için `/rapor @kişi` kullan.",
-            delete_after=8,
-        )
-        return
-
-    log_channel = ctx.guild.get_channel(REPORT_LOG_CHANNEL_ID) if ctx.guild else None
-    if not isinstance(log_channel, discord.TextChannel):
-        return
-
-    embed = discord.Embed(
-        title="Yeni Kullanıcı Raporu",
-        color=discord.Color.red(),
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.add_field(
-        name="Raporlanan", value=f"{member.mention} (`{member.id}`)", inline=False
-    )
-    embed.add_field(
-        name="Raporlayan",
-        value=f"{ctx.author.mention} (`{ctx.author.id}`)",
-        inline=False,
-    )
-    embed.add_field(name="Sebep", value=sebep, inline=False)
-    await log_channel.send(embed=embed)
 
 
 # ==========================================
