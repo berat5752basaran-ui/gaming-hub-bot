@@ -26,10 +26,10 @@ REPORT_LOG_CHANNEL_ID = 1584533267078578227 # Örn: 1234567890123456789
 # 5 dakikada bir sunucu durumunun paylaşılacağı metin kanalı ID'si (int)
 STATUS_CHANNEL_ID = 1584533528522006740 # Örn: 1234567890123456789
 
-# Aktif yetkili sayımında baz alınacak yetkili rol ID'leri (liste)
-STAFF_ROLE_IDS = 1584272086392897608
-    # 1234567890123456789,
+STAFF_ROLE_IDS = [
+    1584272086392897608,
 ]
+
 
 # 5 dakikalık durumda yeni mesaj atmak yerine tek mesajı düzenlemek istersen True yap
 EDIT_STATUS_MESSAGE = True
