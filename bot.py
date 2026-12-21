@@ -60,7 +60,6 @@ class GamingHubBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix=PREFIX, intents=intents)
         self.status_message: discord.Message | None = None
-        self.synced = False
 
     async def setup_hook(self):
         self.add_view(TempVoicePanelView())
@@ -182,7 +181,7 @@ async def on_voice_state_update(
 
 
 # ==========================================
-# RAPOR SİSTEMİ (!rapor -> Yönlendirme | /rapor -> Sebep Yaz -> Modal -> Log)
+# RAPOR SİSTEMİ (!rapor @kullanıcı -> Sebep Yaz -> Modal -> Log)
 # ==========================================
 async def send_report_embed(
     guild: discord.Guild | None,
@@ -229,10 +228,12 @@ class ReportReasonModal(discord.ui.Modal, title="Rapor Sebebi"):
     def __init__(
         self,
         target: discord.Member,
-        source_message: discord.Message | None = None,
+        prompt_message: discord.Message,
+        source_message: discord.Message,
     ):
         super().__init__()
         self.target = target
+        self.prompt_message = prompt_message
         self.source_message = source_message
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -248,7 +249,12 @@ class ReportReasonModal(discord.ui.Modal, title="Rapor Sebebi"):
             )
             return
 
-        if DELETE_REPORT_COMMAND_MESSAGE and self.source_message is not None:
+        try:
+            await self.prompt_message.delete()
+        except (discord.Forbidden, discord.NotFound):
+            pass
+
+        if DELETE_REPORT_COMMAND_MESSAGE:
             try:
                 await self.source_message.delete()
             except (discord.Forbidden, discord.NotFound):
@@ -264,25 +270,35 @@ class ReportPromptView(discord.ui.View):
         self,
         target: discord.Member,
         author_id: int,
-        source_message: discord.Message | None = None,
+        source_message: discord.Message,
     ):
         super().__init__(timeout=180)
         self.target = target
         self.author_id = author_id
         self.source_message = source_message
+        self.prompt_message: discord.Message | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Bu rapor butonunu sadece komutu yazan kişi kullanabilir.",
+                ephemeral=True,
+            )
+            return False
+        return True
 
     @discord.ui.button(label="Sebep Yaz", style=discord.ButtonStyle.danger)
     async def write_reason(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
-        if interaction.user.id != self.author_id:
-            await interaction.response.send_message(
-                "Bu rapor formunu sadece komutu yazan kişi açabilir.",
-                ephemeral=True,
-            )
-            return
+        if self.prompt_message is None:
+            self.prompt_message = interaction.message
         await interaction.response.send_modal(
-            ReportReasonModal(self.target, source_message=self.source_message)
+            ReportReasonModal(
+                self.target,
+                prompt_message=self.prompt_message,
+                source_message=self.source_message,
+            )
         )
 
 
@@ -292,28 +308,13 @@ async def rapor_cmd(ctx: commands.Context, member: discord.Member):
         await ctx.reply("Botları raporlayamazsın.", mention_author=False)
         return
 
-    await ctx.reply(
-        f"{ctx.author.mention} sebep girmek için **`/rapor kullanici:{member.mention}`** yaz; "
-        "sadece sana görünen kutu açılacak.",
-        mention_author=False,
-        delete_after=12,
-    )
-
-
-@bot.tree.command(name="rapor", description="Bir kullanıcıyı sebep yazarak raporla")
-async def rapor_slash(interaction: discord.Interaction, kullanici: discord.Member):
-    if kullanici.bot:
-        await interaction.response.send_message(
-            "Botları raporlayamazsın.", ephemeral=True
-        )
-        return
-
-    view = ReportPromptView(kullanici, interaction.user.id)
-    await interaction.response.send_message(
-        f"**{kullanici.mention}** için sebep ne? Aşağıdaki **Sebep Yaz** butonuna bas.",
+    view = ReportPromptView(member, ctx.author.id, ctx.message)
+    msg = await ctx.reply(
+        f"{ctx.author.mention}, **{member.mention}** için sebep ne? Butona basıp yaz.",
         view=view,
-        ephemeral=True,
+        mention_author=False,
     )
+    view.prompt_message = msg
 
 
 # ==========================================
@@ -422,13 +423,6 @@ async def on_ready():
     print(f"Giriş yapıldı: {bot.user} ({bot.user.id})")
     if not status_loop.is_running():
         status_loop.start()
-    if not bot.synced:
-        try:
-            await bot.tree.sync()
-            bot.synced = True
-            print("Slash komutları senkronize edildi.")
-        except Exception as e:
-            print(f"Slash sync hatası: {e}")
 
 
 # ==========================================
