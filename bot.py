@@ -550,9 +550,25 @@ async def rulet_cmd(ctx: commands.Context, secim: str, bahis: int = 25):
 
 QUIZ_BANK = [
     ("Valorant'ta Spike'ı kuran tarafa ne denir?", ["saldıran", "saldiran", "attacker"]),
+    ("Valorant'ta Spike'ı etkisiz hale getirmek için kullanılan cihaz nedir?", ["defuse", "imha", "kit"]),
     ("CS2'de bombanın kod adı nedir?", ["c4"]),
+    ("CS2'de Dust 2 haritasında en meşhur uzun koridor hangisidir?", ["long", "a long", "uzun"]),
     ("Discord botlarında slash komut senkronu hangi metotla yapılır?", ["sync"]),
+    ("Python'da ekrana yazı yazdırmak için hangi fonksiyon kullanılır?", ["print", "print()"]),
     ("Türkiye'nin başkenti neresidir?", ["ankara"]),
+    ("İstanbul'un plaka kodu kaçtır?", ["34"]),
+    ("Fenerbahçe'nin maçlarını oynadığı stadyumun adı nedir?", ["şükrü saracoğlu", "sukru saracoglu", "saracoğlu", "saracoglu"]),
+    ("Futbolda bir takımda sahada en fazla kaç oyuncu bulunur?", ["11", "on bir"]),
+    ("Türk halk müziğinin efsane ismi 'Yolcu' türküsüyle bilinen sanatçı kimdir?", ["neşet ertaş", "neset ertas", "ertaş", "ertas"]),
+    ("Güneş sistemindeki en büyük gezegen hangisidir?", ["jüpiter", "jupiter"]),
+    ("HTML'de paragraf etiketi hangisidir?", ["p", "<p>"]),
+    ("League of Legends'ta ana üssün adı nedir?", ["nexus"]),
+    ("Minecraft'ta gece çıkan ve patlayan yeşil yaratık hangisidir?", ["creeper"]),
+    ("GTA serisinde en çok satan oyun hangisidir?", ["gta 5", "gta v", "gtav"]),
+    ("İnsan vücudundaki en büyük organ hangisidir?", ["deri", "cilt"]),
+    ("Su hangi sıcaklıkta kaynar (deniz seviyesinde)?", ["100", "100 derece"]),
+    ("Bir futbol maçı normal sürede kaç dakikadır?", ["90", "90 dakika"]),
+    ("Kısayolda 'kopyala' komutu nedir?", ["ctrl+c", "ctrl c", "cmd+c"]),
 ]
 
 
