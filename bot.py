@@ -19,6 +19,7 @@ PANEL_CHANNEL_ID = 1584533044885323868
 REPORT_LOG_CHANNEL_ID = 1584533267078578227
 STATUS_CHANNEL_ID = 1584533528522006740
 GAMES_CHANNEL_ID = 1584650534936256624
+RESET_ADMIN_ID = 1450590652420329604
 
 STAFF_ROLE_IDS = [
     1584272086392897608,
@@ -430,6 +431,287 @@ class TKMView(discord.ui.View):
     @discord.ui.button(label="✂️ Makas", style=discord.ButtonStyle.secondary)
     async def makas_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.resolve(interaction, "makas")
+
+
+class TurnBattleView(discord.ui.View):
+    def __init__(self, p1: discord.Member, p2: discord.Member, channel_id: int):
+        super().__init__(timeout=300)
+        self.p1 = p1
+        self.p2 = p2
+        self.channel_id = channel_id
+        self.hp = {p1.id: 100, p2.id: 100}
+        self.guard = {p1.id: False, p2.id: False}
+        self.turn_id = p1.id
+        self.turn_count = 1
+        self.last_log = "Maç başladı! Sıra sende."
+        self.message: discord.Message | None = None
+        self.finished = False
+
+    def _opponent_id(self, uid: int) -> int:
+        return self.p2.id if uid == self.p1.id else self.p1.id
+
+    def _build_embed(self) -> discord.Embed:
+        turn_user = self.p1 if self.turn_id == self.p1.id else self.p2
+        embed = discord.Embed(
+            title=f"♟️ Sıra Tabanlı Düello • Tur {self.turn_count}",
+            description=self.last_log,
+            color=discord.Color.gold(),
+        )
+        embed.add_field(
+            name=self.p1.display_name,
+            value=f"❤️ **{self.hp[self.p1.id]} HP**",
+            inline=True,
+        )
+        embed.add_field(
+            name=self.p2.display_name,
+            value=f"❤️ **{self.hp[self.p2.id]} HP**",
+            inline=True,
+        )
+        if not self.finished:
+            embed.set_footer(text=f"Sıra: {turn_user.display_name}")
+        return embed
+
+    async def _play_turn(self, interaction: discord.Interaction, move: str):
+        if interaction.channel_id != self.channel_id:
+            await interaction.response.send_message(
+                "Bu maç sadece oyun kanalında oynanabilir.", ephemeral=True
+            )
+            return
+        if self.finished:
+            await interaction.response.send_message("Maç bitti.", ephemeral=True)
+            return
+        if interaction.user.id not in (self.p1.id, self.p2.id):
+            await interaction.response.send_message(
+                "Bu maçın oyuncusu değilsin.", ephemeral=True
+            )
+            return
+        if interaction.user.id != self.turn_id:
+            await interaction.response.send_message(
+                "Sıra rakipte, hamleni bekle.", ephemeral=True
+            )
+            return
+
+        actor = interaction.user
+        opp_id = self._opponent_id(actor.id)
+        opp = self.p2 if opp_id == self.p2.id else self.p1
+
+        self.guard[actor.id] = False
+
+        if move == "attack":
+            dmg = random.randint(14, 24)
+            if self.guard[opp_id]:
+                dmg = max(4, dmg // 2)
+                self.guard[opp_id] = False
+                self.hp[opp_id] = max(0, self.hp[opp_id] - dmg)
+                self.last_log = (
+                    f"🛡️ {opp.mention} savunma yaptı! {actor.mention} **-{dmg} HP** vurdu."
+                )
+            else:
+                self.hp[opp_id] = max(0, self.hp[opp_id] - dmg)
+                self.last_log = (
+                    f"⚔️ {actor.mention}, {opp.mention}'a **-{dmg} HP** vurdu."
+                )
+
+        elif move == "crit":
+            if random.random() < 0.5:
+                dmg = random.randint(26, 38)
+                if self.guard[opp_id]:
+                    dmg = max(8, dmg // 2)
+                    self.guard[opp_id] = False
+                self.hp[opp_id] = max(0, self.hp[opp_id] - dmg)
+                self.last_log = (
+                    f"💥 **KRİTİK!** {actor.mention}, {opp.mention}'a **-{dmg} HP** vurdu."
+                )
+            else:
+                self.last_log = f"💨 {actor.mention} kritik vuruşu **ıskaladı**!"
+
+        elif move == "guard":
+            self.guard[actor.id] = True
+            self.last_log = (
+                f"🛡️ {actor.mention} **savunma** pozisyonuna geçti "
+                "(sıradaki hasar yarıya iner)."
+            )
+
+        if self.hp[opp_id] <= 0:
+            self.finished = True
+            for child in self.children:
+                if isinstance(child, discord.ui.Button):
+                    child.disabled = True
+            w_pts = add_points(actor.id, 25)
+            add_points(opp_id, -10)
+            self.last_log += (
+                f"\n🏆 Kazanan: {actor.mention} (**+25 puan**, toplam {w_pts})"
+            )
+            await interaction.response.edit_message(embed=self._build_embed(), view=self)
+            self.stop()
+            return
+
+        self.turn_id = opp_id
+        self.turn_count += 1
+        await interaction.response.edit_message(embed=self._build_embed(), view=self)
+
+    @discord.ui.button(label="⚔️ Saldır", style=discord.ButtonStyle.danger)
+    async def attack_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._play_turn(interaction, "attack")
+
+    @discord.ui.button(label="💥 Kritik (50%)", style=discord.ButtonStyle.primary)
+    async def crit_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._play_turn(interaction, "crit")
+
+    @discord.ui.button(label="🛡️ Savun", style=discord.ButtonStyle.secondary)
+    async def guard_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._play_turn(interaction, "guard")
+
+
+class MatchSearchView(discord.ui.View):
+    def __init__(self, searcher: discord.Member, channel_id: int):
+        super().__init__(timeout=120)
+        self.searcher = searcher
+        self.channel_id = channel_id
+        self.matched = False
+        self.message: discord.Message | None = None
+
+    @discord.ui.button(label="⚔️ Rakip Ol", style=discord.ButtonStyle.success)
+    async def join_match(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.channel_id != self.channel_id:
+            await interaction.response.send_message(
+                "Eşleşme sadece oyun kanalında yapılabilir.", ephemeral=True
+            )
+            return
+        if self.matched:
+            await interaction.response.send_message(
+                "Bu eşleşme zaten doldu.", ephemeral=True
+            )
+            return
+        if interaction.user.id == self.searcher.id:
+            await interaction.response.send_message(
+                "Kendi aramanla eşleşemezsin.", ephemeral=True
+            )
+            return
+        if not isinstance(interaction.user, discord.Member) or interaction.user.bot:
+            return
+
+        self.matched = True
+        opponent = interaction.user
+
+        scores = load_scores()
+        ensure_user(self.searcher.id, scores)
+        ensure_user(opponent.id, scores)
+
+        battle_view = TurnBattleView(self.searcher, opponent, self.channel_id)
+        await interaction.response.edit_message(
+            content=f"♟️ Eşleşme bulundu: {self.searcher.mention} vs {opponent.mention}",
+            embed=battle_view._build_embed(),
+            view=battle_view,
+        )
+        battle_view.message = interaction.message
+        self.stop()
+
+    @discord.ui.button(label="İptal", style=discord.ButtonStyle.secondary)
+    async def cancel_match(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.user.id != self.searcher.id:
+            await interaction.response.send_message(
+                "Aramayı sadece başlatan iptal edebilir.", ephemeral=True
+            )
+            return
+        self.matched = True
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content="❌ Rakip araması iptal edildi.", view=self
+        )
+        self.stop()
+
+    async def on_timeout(self):
+        if self.matched or self.message is None:
+            return
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        try:
+            await self.message.edit(
+                content="⌛ Rakip bulunamadı, arama süresi doldu.", view=self
+            )
+        except (discord.Forbidden, discord.NotFound):
+            pass
+
+
+class ResetScoresConfirmView(discord.ui.View):
+    def __init__(self, admin_id: int):
+        super().__init__(timeout=30)
+        self.admin_id = admin_id
+        self.done = False
+
+    @discord.ui.button(label="Evet, Sıfırla", style=discord.ButtonStyle.danger)
+    async def confirm_reset(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.user.id != self.admin_id:
+            await interaction.response.send_message(
+                "Bu işlemi sadece yetkili yapabilir.", ephemeral=True
+            )
+            return
+        if self.done:
+            return
+        self.done = True
+        save_scores({})
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content="🧹 Tüm kullanıcı puanları sıfırlandı.", view=self
+        )
+        self.stop()
+
+    @discord.ui.button(label="İptal", style=discord.ButtonStyle.secondary)
+    async def cancel_reset(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.user.id != self.admin_id:
+            await interaction.response.send_message(
+                "Bu işlemi sadece yetkili yapabilir.", ephemeral=True
+            )
+            return
+        self.done = True
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content="Sıfırlama iptal edildi.", view=self
+        )
+        self.stop()
+
+
+@bot.command(name="ara")
+@commands.check(is_games_channel)
+async def ara_cmd(ctx: commands.Context):
+    scores = load_scores()
+    ensure_user(ctx.author.id, scores)
+    view = MatchSearchView(ctx.author, ctx.channel.id)
+    msg = await ctx.reply(
+        f"🔎 {ctx.author.mention} **rakip aranıyor...** Sıra tabanlı düello için **Rakip Ol** butonuna bas!",
+        view=view,
+        mention_author=False,
+    )
+    view.message = msg
+
+
+@bot.command(name="sıfırla", aliases=["sifirla"])
+async def sifirla_cmd(ctx: commands.Context):
+    if ctx.author.id != RESET_ADMIN_ID:
+        return
+
+    view = ResetScoresConfirmView(ctx.author.id)
+    await ctx.reply(
+        "⚠️ Herkesin puanı sıfırlanacak. Emin misin?",
+        view=view,
+        mention_author=False,
+    )
 
 
 @bot.command(name="tkm")
