@@ -19,7 +19,6 @@ PANEL_CHANNEL_ID = 1584533044885323868
 REPORT_LOG_CHANNEL_ID = 1584533267078578227
 STATUS_CHANNEL_ID = 1584533528522006740
 GAMES_CHANNEL_ID = 1584650534936256624
-WEEKLY_REWARDS_CHANNEL_ID = 0  # Haftalık Ödüller kanalının ID'sini yaz
 RESET_ADMIN_ID = 1450590652420329604
 
 STAFF_ROLE_IDS = [
@@ -33,7 +32,7 @@ START_TIME = time.time()
 SCORES_FILE = "scores.json"
 VOICE_TIMES_FILE = "voice_times.json"
 START_POINTS = 100
-MIN_VOICE_DM_SECONDS = 60
+MIN_VOICE_DM_SECONDS = 5
 VOICE_ONLY_TEMP_CATEGORY = False
 
 ACTIVE_GUESS_GAMES: dict[int, tuple[int, int]] = {}  # channel_id: (secret_number, attempts)
@@ -846,6 +845,43 @@ async def ses_sifirla_cmd(ctx: commands.Context):
     await ctx.reply("🧹 Tüm ses süresi kayıtları sıfırlandı.", mention_author=False)
 
 
+@bot.command(name="sesaktif")
+async def ses_aktif_cmd(ctx: commands.Context):
+    if ctx.guild is None:
+        return
+
+    now = time.time()
+    aktif_kanallar = [vc for vc in ctx.guild.voice_channels if len(vc.members) > 0]
+
+    if not aktif_kanallar:
+        await ctx.reply("Şu an hiçbir ses kanalında kimse yok.", mention_author=False)
+        return
+
+    embed = discord.Embed(
+        title=f"🔊 {GUILD_NAME} • Aktif Ses Kanalları",
+        color=discord.Color.green(),
+        timestamp=discord.utils.utcnow(),
+    )
+
+    for vc in aktif_kanallar:
+        uyeler = []
+        for m in vc.members:
+            joined_at = VOICE_JOIN_TIMES.get(m.id)
+            if joined_at is not None:
+                sure = format_duration(max(0, int(now - joined_at)))
+                uyeler.append(f"• {m.mention} *({sure})*")
+            else:
+                uyeler.append(f"• {m.mention}")
+
+        embed.add_field(
+            name=f"🎙️ {vc.name} ({len(vc.members)} kişi)",
+            value="\n".join(uyeler),
+            inline=False,
+        )
+
+    await ctx.reply(embed=embed, mention_author=False)
+
+
 @bot.command(name="tkm")
 @commands.check(is_games_channel)
 async def tkm_cmd(ctx: commands.Context):
@@ -1126,75 +1162,8 @@ async def on_message(message: discord.Message):
 
 
 # ==========================================
-# 5 DAKİKALIK DURUM & HAFTALIK ÖDÜLLER
+# 5 DAKİKALIK DURUM DÖNGÜSÜ
 # ==========================================
-WEEKLY_PRIZES = [
-    ("🥇 1. Sıra", "1 Aylık Yönetim Yetkisi"),
-    ("🥈 2. Sıra", "1 Aylık Admin Yetkisi"),
-    ("🥉 3. Sıra", "1 Haftalık Mod Yetkisi"),
-]
-
-
-async def post_weekly_rewards(guild: discord.Guild, reset_after: bool = False) -> bool:
-    channel = guild.get_channel(WEEKLY_REWARDS_CHANNEL_ID)
-    if not isinstance(channel, discord.TextChannel):
-        return False
-
-    scores = load_scores()
-    top3 = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:3]
-
-    embed = discord.Embed(
-        title=f"🏆 {GUILD_NAME} • Haftalık Ödüller",
-        description="Bu haftanın en yüksek puan toplayan ilk 3 oyuncusu açıklandı!",
-        color=discord.Color.gold(),
-        timestamp=discord.utils.utcnow(),
-    )
-
-    if not top3:
-        embed.add_field(
-            name="Sonuç",
-            value="Bu hafta henüz puan kaydı oluşmadı.",
-            inline=False,
-        )
-    else:
-        for idx, (uid, pts) in enumerate(top3):
-            medal, prize = WEEKLY_PRIZES[idx]
-            member = guild.get_member(int(uid))
-            who = member.mention if member else f"`{uid}`"
-            embed.add_field(
-                name=f"{medal} — {who}",
-                value=f"Puan: **{pts}**\nÖdül: {prize}",
-                inline=False,
-            )
-
-    await channel.send(embed=embed)
-
-    if reset_after:
-        save_scores({})
-
-    return True
-
-
-@tasks.loop(minutes=1)
-async def weekly_rewards_loop():
-    if not bot.guilds or WEEKLY_REWARDS_CHANNEL_ID == 0:
-        return
-
-    now = discord.utils.utcnow()
-    tr_hour = (now.hour + 3) % 24
-    if now.weekday() == 6 and tr_hour == 23 and now.minute == 59:
-        await post_weekly_rewards(bot.guilds[0], reset_after=False)
-
-
-@bot.command(name="haftalikodul")
-async def haftalik_odul_cmd(ctx: commands.Context):
-    if ctx.author.id != RESET_ADMIN_ID or ctx.guild is None:
-        return
-    ok = await post_weekly_rewards(ctx.guild, reset_after=False)
-    if not ok:
-        await ctx.reply("Haftalık ödüller kanalı bulunamadı.", mention_author=False)
-
-
 @tasks.loop(minutes=5)
 async def status_loop():
     if not bot.guilds:
@@ -1252,8 +1221,6 @@ async def on_ready():
     VOICE_TOTAL_TIMES.update(load_voice_times())
     if not status_loop.is_running():
         status_loop.start()
-    if not weekly_rewards_loop.is_running():
-        weekly_rewards_loop.start()
 
 
 # ==========================================
