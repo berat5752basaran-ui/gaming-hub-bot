@@ -21,6 +21,15 @@ STATUS_CHANNEL_ID = 1584533528522006740
 GAMES_CHANNEL_ID = 1584650534936256624
 RESET_ADMIN_ID = 1450590652420329604
 
+INFO_REMINDER_CHANNEL_IDS = [
+    1584301363234345163,
+    1584301684371497131,
+    1584650534936256624,
+    1584301527580016781,
+]
+REGISTER_REMINDER_CHANNEL_ID = 1584272479524753408
+REGISTER_ROLE_ID = 1584271561001537677
+
 STAFF_ROLE_IDS = [
     1584272086392897608,
 ]
@@ -1162,6 +1171,60 @@ async def on_message(message: discord.Message):
 
 
 # ==========================================
+# 10 DAKİKALIK BİLGİLENDİRME DÖNGÜSÜ
+# ==========================================
+@tasks.loop(minutes=10)
+async def info_reminder_loop():
+    if not bot.guilds:
+        return
+
+    guild = bot.guilds[0]
+    for channel_id in INFO_REMINDER_CHANNEL_IDS:
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            continue
+
+        try:
+            await channel.send(
+                "Bir kullanıcıyı şikayet etmek için `!rapor @kullanıcı` yazarak ve sebebini butona basarak gönderirseniz yetkili ekibimiz ilgilenecektir."
+            )
+            await channel.send(
+                "`!sesaktiflik` yazarak sunucumuzdaki dolu ses kanallarına bakabilirsiniz."
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            continue
+
+
+@info_reminder_loop.before_loop
+async def before_info_reminder_loop():
+    await bot.wait_until_ready()
+
+
+# ==========================================
+# 30 DAKİKALIK KAYIT HATIRLATMA DÖNGÜSÜ
+# ==========================================
+@tasks.loop(minutes=30)
+async def register_reminder_loop():
+    if not bot.guilds:
+        return
+
+    guild = bot.guilds[0]
+    channel = guild.get_channel(REGISTER_REMINDER_CHANNEL_ID)
+    if not isinstance(channel, discord.TextChannel):
+        return
+
+    try:
+        await channel.send(f"<@&{REGISTER_ROLE_ID}> lütfen kayıt bilgilerinizi giriniz.")
+    except (discord.Forbidden, discord.HTTPException):
+        return
+
+
+@register_reminder_loop.before_loop
+async def before_register_reminder_loop():
+    await bot.wait_until_ready()
+
+
+# ==========================================
 # 5 DAKİKALIK DURUM DÖNGÜSÜ
 # ==========================================
 @tasks.loop(minutes=5)
@@ -1221,6 +1284,10 @@ async def on_ready():
     VOICE_TOTAL_TIMES.update(load_voice_times())
     if not status_loop.is_running():
         status_loop.start()
+    if not info_reminder_loop.is_running():
+        info_reminder_loop.start()
+    if not register_reminder_loop.is_running():
+        register_reminder_loop.start()
 
 
 # ==========================================
