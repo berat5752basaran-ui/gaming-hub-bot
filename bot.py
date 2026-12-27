@@ -1189,7 +1189,7 @@ async def info_reminder_loop():
                 "Bir kullanıcıyı şikayet etmek için `!rapor @kullanıcı` yazarak ve sebebini butona basarak gönderirseniz yetkili ekibimiz ilgilenecektir."
             )
             await channel.send(
-                "`!sesaktiflik` yazarak sunucumuzdaki dolu ses kanallarına bakabilirsiniz."
+                "`!sesaktif` yazarak sunucumuzdaki dolu ses kanallarına bakabilirsiniz."
             )
         except (discord.Forbidden, discord.HTTPException):
             continue
