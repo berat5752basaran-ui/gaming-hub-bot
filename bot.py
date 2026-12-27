@@ -48,6 +48,7 @@ ACTIVE_GUESS_GAMES: dict[int, tuple[int, int]] = {}  # channel_id: (secret_numbe
 ACTIVE_QUIZ_CHANNELS: set[int] = set()
 VOICE_JOIN_TIMES: dict[int, float] = {}
 VOICE_TOTAL_TIMES: dict[str, int] = {}
+LAST_INFO_MESSAGE_IDS: dict[int, list[int]] = {}
 
 # ==========================================
 # FLASK KEEP-ALIVE (Render + UptimeRobot)
@@ -1173,6 +1174,32 @@ async def on_message(message: discord.Message):
 # ==========================================
 # 10 DAKİKALIK BİLGİLENDİRME DÖNGÜSÜ
 # ==========================================
+async def clear_old_info_reminders(channel: discord.TextChannel, guild: discord.Guild) -> None:
+    me = guild.me
+    if me is None:
+        return
+
+    stored_ids = LAST_INFO_MESSAGE_IDS.pop(channel.id, [])
+    for msg_id in stored_ids:
+        try:
+            msg = await channel.fetch_message(msg_id)
+            if msg.author == me:
+                await msg.delete()
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            pass
+
+    # Restart sonrası kalmış eski !rapor / !sesaktif hatırlatmalarını temizle
+    async for msg in channel.history(limit=25):
+        if msg.author == me and (
+            "!rapor @kullanıcı" in msg.content
+            or "`!sesaktif` yazarak sunucumuzdaki" in msg.content
+        ):
+            try:
+                await msg.delete()
+            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+                pass
+
+
 @tasks.loop(minutes=10)
 async def info_reminder_loop():
     if not bot.guilds:
@@ -1185,12 +1212,14 @@ async def info_reminder_loop():
             continue
 
         try:
-            await channel.send(
+            await clear_old_info_reminders(channel, guild)
+            msg1 = await channel.send(
                 "Bir kullanıcıyı şikayet etmek için `!rapor @kullanıcı` yazarak ve sebebini butona basarak gönderirseniz yetkili ekibimiz ilgilenecektir."
             )
-            await channel.send(
+            msg2 = await channel.send(
                 "`!sesaktif` yazarak sunucumuzdaki dolu ses kanallarına bakabilirsiniz."
             )
+            LAST_INFO_MESSAGE_IDS[channel.id] = [msg1.id, msg2.id]
         except (discord.Forbidden, discord.HTTPException):
             continue
 
@@ -1299,3 +1328,4 @@ if not token:
 
 keep_alive()
 bot.run(token)
+```[cite: 1]
