@@ -49,6 +49,7 @@ ACTIVE_QUIZ_CHANNELS: set[int] = set()
 VOICE_JOIN_TIMES: dict[int, float] = {}
 VOICE_TOTAL_TIMES: dict[str, int] = {}
 LAST_INFO_MESSAGE_IDS: dict[int, list[int]] = {}
+LAST_REGISTER_MESSAGE_ID: int | None = None
 
 # ==========================================
 # FLASK KEEP-ALIVE (Render + UptimeRobot)
@@ -1232,8 +1233,34 @@ async def before_info_reminder_loop():
 # ==========================================
 # 30 DAKİKALIK KAYIT HATIRLATMA DÖNGÜSÜ
 # ==========================================
+async def clear_old_register_reminder(channel: discord.TextChannel, guild: discord.Guild) -> None:
+    global LAST_REGISTER_MESSAGE_ID
+    me = guild.me
+    if me is None:
+        return
+
+    old_id = LAST_REGISTER_MESSAGE_ID
+    LAST_REGISTER_MESSAGE_ID = None
+    if old_id is not None:
+        try:
+            msg = await channel.fetch_message(old_id)
+            if msg.author == me:
+                await msg.delete()
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            pass
+
+    # Restart sonrası kalmış eski kayıt hatırlatmasını temizle
+    async for msg in channel.history(limit=25):
+        if msg.author == me and "lütfen kayıt bilgilerinizi giriniz." in msg.content:
+            try:
+                await msg.delete()
+            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+                pass
+
+
 @tasks.loop(minutes=30)
 async def register_reminder_loop():
+    global LAST_REGISTER_MESSAGE_ID
     if not bot.guilds:
         return
 
@@ -1243,7 +1270,9 @@ async def register_reminder_loop():
         return
 
     try:
-        await channel.send(f"<@&{REGISTER_ROLE_ID}> lütfen kayıt bilgilerinizi giriniz.")
+        await clear_old_register_reminder(channel, guild)
+        sent = await channel.send(f"<@&{REGISTER_ROLE_ID}> lütfen kayıt bilgilerinizi giriniz.")
+        LAST_REGISTER_MESSAGE_ID = sent.id
     except (discord.Forbidden, discord.HTTPException):
         return
 
@@ -1328,4 +1357,3 @@ if not token:
 
 keep_alive()
 bot.run(token)
-
