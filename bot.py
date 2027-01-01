@@ -1,3 +1,5 @@
+import asyncio
+import io
 import json
 import os
 import random
@@ -20,6 +22,25 @@ REPORT_LOG_CHANNEL_ID = 1584533267078578227
 STATUS_CHANNEL_ID = 1584533528522006740
 GAMES_CHANNEL_ID = 1584650534936256624
 RESET_ADMIN_ID = 1450590652420329604
+
+# TICKET AYARLARI
+TICKET_CATEGORY_ID = 1584296033553486038
+TICKET_STAFF_ROLE_ID = 1584272086392897608
+TICKET_LOG_CHANNEL_ID = 1588631288737300594
+TICKET_EMOJI_ID = 1588630681221865555
+TICKET_EMOJI_NAME = "talep"
+TICKET_EMOJI_ANIMATED = False
+TICKET_MARQUEE_SECONDS = 15
+TICKETS_STATE_FILE = "tickets_state.json"
+
+TICKET_MARQUEE_LINES = [
+    "Gaming Hub TR Destek Talebi — Yardim gereken konuyu kisa ve net yaz.",
+    "Gereksiz ticket acmak uyari sebebidir — Troll ve bos talepler isleme alinmaz.",
+    "Yetkililer en kisa surede donus yapar — Lutfen ayni talebi tekrar acma.",
+    "Tek seferde tek acik talep kurali gecerlidir — Mevcut talebin kapanmadan yeni acilmaz.",
+    "Kapatma ve mesaj kayitlari otomatik loglanir — Transcript log kanalina duser.",
+    "Gaming Hub TR Topluluk — Ses odalari, etkinlikler ve oyun komutlari ! ile calisir.",
+]
 
 INFO_REMINDER_CHANNEL_IDS = [
     1584301363234345163,
@@ -50,6 +71,8 @@ VOICE_JOIN_TIMES: dict[int, float] = {}
 VOICE_TOTAL_TIMES: dict[str, int] = {}
 LAST_INFO_MESSAGE_IDS: dict[int, list[int]] = {}
 LAST_REGISTER_MESSAGE_ID: int | None = None
+TICKET_STATE_LOCK = asyncio.Lock()
+TICKET_MARQUEE_FRAME = 0
 
 # ==========================================
 # FLASK KEEP-ALIVE (Render + UptimeRobot)
@@ -162,6 +185,121 @@ def is_games_channel(ctx: commands.Context) -> bool:
 
 
 # ==========================================
+# TICKET STATE & YARDIMCILAR
+# ==========================================
+def load_tickets_state() -> dict:
+    if not os.path.exists(TICKETS_STATE_FILE):
+        return {"panel_channel_id": None, "panel_message_id": None, "active_tickets": {}}
+    try:
+        with open(TICKETS_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid tickets state")
+            data.setdefault("panel_channel_id", None)
+            data.setdefault("panel_message_id", None)
+            data.setdefault("active_tickets", {})
+            return data
+    except Exception:
+        return {"panel_channel_id": None, "panel_message_id": None, "active_tickets": {}}
+
+
+def save_tickets_state(data: dict) -> None:
+    try:
+        tmp_path = f"{TICKETS_STATE_FILE}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, TICKETS_STATE_FILE)
+    except Exception:
+        pass
+
+
+def get_ticket_emoji() -> discord.PartialEmoji:
+    return discord.PartialEmoji(
+        name=TICKET_EMOJI_NAME,
+        id=TICKET_EMOJI_ID,
+        animated=TICKET_EMOJI_ANIMATED,
+    )
+
+
+def build_ticket_panel_embed(frame_index: int) -> discord.Embed:
+    total = len(TICKET_MARQUEE_LINES)
+    idx = frame_index % total
+    prev_line = TICKET_MARQUEE_LINES[(idx - 1) % total]
+    active_line = TICKET_MARQUEE_LINES[idx]
+    next_line = TICKET_MARQUEE_LINES[(idx + 1) % total]
+
+    embed = discord.Embed(
+        title=f"{GUILD_NAME} • Destek & Ticket Merkezi",
+        description=f"```\n  {prev_line}\n> {active_line} <\n  {next_line}\n```",
+        color=discord.Color.blurple(),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(
+        name="Kurallar",
+        value=(
+            "• Her kullanıcının **yalnızca 1 açık ticketi** olabilir.\n"
+            "• Ticket kapanıp loga düştükten sonra yeniden talep açabilirsin.\n"
+            "• Gereksiz / boş ticket açmak **uyarı sebebidir**."
+        ),
+        inline=False,
+    )
+    embed.set_footer(text=f"{GUILD_NAME} • Pano Akışı {idx + 1}/{total}")
+    return embed
+
+
+def is_ticket_staff(member: discord.abc.User | discord.Member) -> bool:
+    if not isinstance(member, discord.Member):
+        return False
+    return (
+        any(r.id == TICKET_STAFF_ROLE_ID or r.id in STAFF_ROLE_IDS for r in member.roles)
+        or member.guild_permissions.administrator
+    )
+
+
+async def find_existing_ticket(guild: discord.Guild, user_id: int) -> discord.TextChannel | None:
+    category = guild.get_channel(TICKET_CATEGORY_ID)
+    if isinstance(category, discord.CategoryChannel):
+        for ch in category.text_channels:
+            if ch.topic and f"ticket_owner={user_id}" in ch.topic:
+                return ch
+
+    async with TICKET_STATE_LOCK:
+        state = load_tickets_state()
+        active: dict[str, int] = state.get("active_tickets", {})
+        ch_id = active.get(str(user_id))
+        if ch_id:
+            ch = guild.get_channel(int(ch_id))
+            if isinstance(ch, discord.TextChannel):
+                return ch
+            active.pop(str(user_id), None)
+            state["active_tickets"] = active
+            save_tickets_state(state)
+    return None
+
+
+async def build_ticket_transcript(channel: discord.TextChannel) -> tuple[str, int]:
+    lines = [
+        f"Guild: {channel.guild.name} ({channel.guild.id})",
+        f"Channel: #{channel.name} ({channel.id})",
+        f"Topic: {channel.topic or '-'}",
+        f"Closed At (UTC): {discord.utils.utcnow().isoformat()}",
+        "=" * 60,
+    ]
+    count = 0
+    async for msg in channel.history(limit=None, oldest_first=True):
+        count += 1
+        ts = msg.created_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        content = msg.content or ""
+        if msg.attachments:
+            att_urls = ", ".join(a.url for a in msg.attachments)
+            content = f"{content} [Ekler: {att_urls}]".strip()
+        if msg.embeds and not content:
+            content = "[Embed mesaj]"
+        lines.append(f"[{ts}] {msg.author} ({msg.author.id}): {content}")
+    return "\n".join(lines), count
+
+
+# ==========================================
 # DISCORD BOT
 # ==========================================
 intents = discord.Intents.default()
@@ -178,9 +316,293 @@ class GamingHubBot(commands.Bot):
 
     async def setup_hook(self):
         self.add_view(TempVoicePanelView())
+        self.add_view(TicketPanelView())
+        self.add_view(TicketCloseView())
 
 
 bot = GamingHubBot()
+
+
+# ==========================================
+# TICKET SİSTEMİ
+# ==========================================
+class TicketReasonModal(discord.ui.Modal, title="Destek Talebi Aç"):
+    konu = discord.ui.TextInput(
+        label="Konu",
+        placeholder="Örn: Yetkili başvurusu, ödeme, bug bildirimi",
+        min_length=2,
+        max_length=100,
+        required=True,
+    )
+    detay = discord.ui.TextInput(
+        label="Açıklama",
+        style=discord.TextStyle.paragraph,
+        placeholder="Sorununu net yaz. Gereksiz ticket uyarı sebebidir.",
+        min_length=5,
+        max_length=1000,
+        required=True,
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                "Bu işlem sadece sunucuda çalışır.", ephemeral=True
+            )
+            return
+
+        category = guild.get_channel(TICKET_CATEGORY_ID)
+        if not isinstance(category, discord.CategoryChannel):
+            await interaction.response.send_message(
+                "Ticket kategorisi bulunamadı.", ephemeral=True
+            )
+            return
+
+        existing = await find_existing_ticket(guild, interaction.user.id)
+        if existing is not None:
+            await interaction.response.send_message(
+                f"Zaten açık bir ticketin var: {existing.mention}. Kapanmadan yeni ticket açamazsın.",
+                ephemeral=True,
+            )
+            return
+
+        staff_role = guild.get_role(TICKET_STAFF_ROLE_ID)
+        if staff_role is None:
+            await interaction.response.send_message(
+                "Yetkili rolü bulunamadı.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            interaction.user: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+                embed_links=True,
+            ),
+            staff_role: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True,
+                attach_files=True,
+                embed_links=True,
+            ),
+        }
+        if guild.me is not None:
+            overwrites[guild.me] = discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                manage_channels=True,
+                manage_messages=True,
+            )
+
+        clean_name = (
+            "".join(c for c in interaction.user.name.lower() if c.isalnum() or c in "-_")[:20]
+            or "uye"
+        )
+        channel = await guild.create_text_channel(
+            name=f"ticket-{clean_name}-{str(interaction.user.id)[-4:]}",
+            category=category,
+            overwrites=overwrites,
+            topic=f"ticket_owner={interaction.user.id} | konu={self.konu.value}",
+            reason=f"Ticket açıldı: {interaction.user}",
+        )
+
+        async with TICKET_STATE_LOCK:
+            state = load_tickets_state()
+            state["active_tickets"][str(interaction.user.id)] = channel.id
+            save_tickets_state(state)
+
+        close_embed = discord.Embed(
+            title="Talep Açıldı",
+            description=(
+                f"Sahibi: {interaction.user.mention}\n"
+                f"Yetkili: {staff_role.mention}\n"
+                f"Konu: **{self.konu.value}**\n\n"
+                f"Açıklama:\n{self.detay.value}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        close_embed.set_footer(text="Kapat butonunu sadece yetkililer kullanabilir.")
+
+        await channel.send(
+            content=f"{interaction.user.mention} {staff_role.mention}",
+            embed=close_embed,
+            view=TicketCloseView(),
+        )
+        await interaction.followup.send(
+            f"Ticketin açıldı: {channel.mention}", ephemeral=True
+        )
+
+
+class TicketPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Talep Oluştur",
+        style=discord.ButtonStyle.primary,
+        custom_id="gh_ticket_create_v1",
+        emoji=get_ticket_emoji(),
+    )
+    async def create_ticket_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Bu buton sadece sunucuda çalışır.", ephemeral=True
+            )
+            return
+
+        existing = await find_existing_ticket(interaction.guild, interaction.user.id)
+        if existing is not None:
+            await interaction.response.send_message(
+                f"Zaten açık bir ticketin var: {existing.mention}. Kapanmadan yeni ticket açamazsın.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(TicketReasonModal())
+
+
+class TicketCloseView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Kapat",
+        style=discord.ButtonStyle.danger,
+        custom_id="gh_ticket_close_v1",
+    )
+    async def close_ticket_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        if not is_ticket_staff(interaction.user):
+            await interaction.response.send_message(
+                "Bu butona sadece yetkililer basabilir.", ephemeral=True
+            )
+            return
+
+        channel = interaction.channel
+        guild = interaction.guild
+        if not isinstance(channel, discord.TextChannel) or guild is None:
+            await interaction.response.send_message("Kanal bulunamadı.", ephemeral=True)
+            return
+
+        await interaction.response.send_message(
+            "Transcript alınıyor, loga gönderiliyor ve kanal kapatılıyor...",
+            ephemeral=True,
+        )
+
+        owner_id: str | None = None
+        if channel.topic and "ticket_owner=" in channel.topic:
+            owner_id = channel.topic.split("ticket_owner=", 1)[1].split("|", 1)[0].strip()
+
+        transcript_text, msg_count = await build_ticket_transcript(channel)
+        log_channel = guild.get_channel(TICKET_LOG_CHANNEL_ID)
+
+        if isinstance(log_channel, discord.TextChannel):
+            log_embed = discord.Embed(
+                title="Ticket Kapatıldı",
+                color=discord.Color.red(),
+                timestamp=discord.utils.utcnow(),
+            )
+            log_embed.add_field(
+                name="Kanal", value=f"#{channel.name} (`{channel.id}`)", inline=True
+            )
+            log_embed.add_field(
+                name="Kapatan Yetkili",
+                value=f"{interaction.user.mention} (`{interaction.user.id}`)",
+                inline=True,
+            )
+            log_embed.add_field(
+                name="Ticket Sahibi ID", value=owner_id or "Bilinmiyor", inline=True
+            )
+            log_embed.add_field(name="Mesaj Sayısı", value=str(msg_count), inline=True)
+
+            file_bytes = io.BytesIO(transcript_text.encode("utf-8"))
+            transcript_file = discord.File(
+                fp=file_bytes, filename=f"{channel.name}-transcript.txt"
+            )
+            await log_channel.send(embed=log_embed, file=transcript_file)
+
+        async with TICKET_STATE_LOCK:
+            state = load_tickets_state()
+            active: dict[str, int] = state.get("active_tickets", {})
+            if owner_id and owner_id in active:
+                active.pop(owner_id, None)
+            else:
+                for k in [k for k, v in active.items() if v == channel.id]:
+                    active.pop(k, None)
+            state["active_tickets"] = active
+            save_tickets_state(state)
+
+        await channel.delete(reason=f"Ticket kapatıldı: {interaction.user}")
+
+
+@bot.command(name="ticketpanel")
+@commands.has_permissions(administrator=True)
+async def ticket_panel_cmd(
+    ctx: commands.Context, channel: discord.TextChannel | None = None
+):
+    target = channel or ctx.channel
+    msg = await target.send(
+        embed=build_ticket_panel_embed(TICKET_MARQUEE_FRAME),
+        view=TicketPanelView(),
+    )
+
+    async with TICKET_STATE_LOCK:
+        state = load_tickets_state()
+        state["panel_channel_id"] = target.id
+        state["panel_message_id"] = msg.id
+        save_tickets_state(state)
+
+    await ctx.reply(
+        f"Ticket paneli {target.mention} kanalına kuruldu.", mention_author=False
+    )
+
+
+@tasks.loop(seconds=TICKET_MARQUEE_SECONDS)
+async def ticket_marquee_loop():
+    global TICKET_MARQUEE_FRAME
+    TICKET_MARQUEE_FRAME += 1
+
+    state = load_tickets_state()
+    ch_id = state.get("panel_channel_id")
+    msg_id = state.get("panel_message_id")
+    if not ch_id or not msg_id:
+        return
+
+    channel = bot.get_channel(int(ch_id))
+    if not isinstance(channel, discord.TextChannel):
+        return
+
+    try:
+        msg = await channel.fetch_message(int(msg_id))
+        await msg.edit(
+            embed=build_ticket_panel_embed(TICKET_MARQUEE_FRAME),
+            view=TicketPanelView(),
+        )
+    except discord.NotFound:
+        async with TICKET_STATE_LOCK:
+            fresh = load_tickets_state()
+            fresh["panel_channel_id"] = None
+            fresh["panel_message_id"] = None
+            save_tickets_state(fresh)
+    except discord.HTTPException:
+        pass
+
+
+@ticket_marquee_loop.before_loop
+async def before_ticket_marquee_loop():
+    await bot.wait_until_ready()
 
 
 # ==========================================
@@ -1346,6 +1768,8 @@ async def on_ready():
         info_reminder_loop.start()
     if not register_reminder_loop.is_running():
         register_reminder_loop.start()
+    if not ticket_marquee_loop.is_running():
+        ticket_marquee_loop.start()
 
 
 # ==========================================
@@ -1357,4 +1781,3 @@ if not token:
 
 keep_alive()
 bot.run(token)
-
