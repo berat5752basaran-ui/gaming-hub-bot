@@ -30,16 +30,15 @@ TICKET_LOG_CHANNEL_ID = 1588631288737300594
 TICKET_EMOJI_ID = 1588630681221865555
 TICKET_EMOJI_NAME = "talep"
 TICKET_EMOJI_ANIMATED = False
-TICKET_MARQUEE_SECONDS = 3
+TICKET_MARQUEE_SECONDS = 5
 TICKETS_STATE_FILE = "tickets_state.json"
 
 TICKET_MARQUEE_LINES = [
-    "Gaming Hub TR Destek Talebi",
-    "Gereksiz ticket açmak uyarı sebebidir",
-    "Yetkililer en kısa sürede dönüş yapar",
-    "Tek seferde tek açık ticket açılabilir",
-    "Kapatılan ticketlar loga düşer",
-    "Ses odaları ve oyunlar ! ile çalışır",
+    "Gaming Hub Destek Talebi",
+    "Yetkili Ekibimiz Aktiftir",
+    "Lütfen Saygılı olunuz",
+    "Gereksiz ticket Kick sebebidir",
+    "İyi Oyunlar",
 ]
 
 INFO_REMINDER_CHANNEL_IDS = [
@@ -226,13 +225,9 @@ def build_ticket_panel_embed(frame_index: int) -> discord.Embed:
     idx = frame_index % total
     line = TICKET_MARQUEE_LINES[idx]
 
-    padded = f"{line}   •   "
-    shift = (frame_index * 2) % len(padded)
-    ticker = (padded[shift:] + padded[:shift])[:42].rstrip()
-
     embed = discord.Embed(
         title=f"{GUILD_NAME} • Destek & Ticket Merkezi",
-        description=f"📢 `{ticker}`",
+        description=f"📢 **{line}**",
         color=discord.Color.blurple(),
         timestamp=discord.utils.utcnow(),
     )
