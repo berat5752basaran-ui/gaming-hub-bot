@@ -40,7 +40,6 @@ START_TIME = time.time()
 
 SCORES_FILE = "scores.json"
 VOICE_TIMES_FILE = "voice_times.json"
-REGISTER_STATE_FILE = "register_state.json"
 START_POINTS = 100
 MIN_VOICE_DM_SECONDS = 5
 VOICE_ONLY_TEMP_CATEGORY = False
@@ -127,25 +126,6 @@ def save_voice_times(data: dict[str, int]) -> None:
     try:
         with open(VOICE_TIMES_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-
-def load_last_register_id() -> int | None:
-    if not os.path.exists(REGISTER_STATE_FILE):
-        return None
-    try:
-        with open(REGISTER_STATE_FILE, "r", encoding="utf-8") as f:
-            val = json.load(f).get("last_message_id")
-            return int(val) if val is not None else None
-    except Exception:
-        return None
-
-
-def save_last_register_id(msg_id: int | None) -> None:
-    try:
-        with open(REGISTER_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"last_message_id": msg_id}, f)
     except Exception:
         pass
 
@@ -1163,18 +1143,6 @@ async def durum_cmd(ctx: commands.Context):
     await ctx.send(embed=embed)
 
 
-@bot.command(name="kapat")
-async def kapat_cmd(ctx: commands.Context):
-    if ctx.author.id != RESET_ADMIN_ID:
-        return
-
-    await ctx.reply("Bot kapatılıyor...", mention_author=False)
-    for loop in (status_loop, info_reminder_loop, register_reminder_loop):
-        if loop.is_running():
-            loop.cancel()
-    await bot.close()
-
-
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
@@ -1216,10 +1184,21 @@ async def clear_old_info_reminders(channel: discord.TextChannel, guild: discord.
     for msg_id in stored_ids:
         try:
             msg = await channel.fetch_message(msg_id)
-            if msg.author.id == me.id:
+            if msg.author == me:
                 await msg.delete()
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             pass
+
+    # Restart sonrası kalmış eski !rapor / !sesaktif hatırlatmalarını temizle
+    async for msg in channel.history(limit=25):
+        if msg.author == me and (
+            "!rapor @kullanıcı" in msg.content
+            or "`!sesaktif` yazarak sunucumuzdaki" in msg.content
+        ):
+            try:
+                await msg.delete()
+            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+                pass
 
 
 @tasks.loop(minutes=10)
@@ -1254,25 +1233,29 @@ async def before_info_reminder_loop():
 # ==========================================
 # 30 DAKİKALIK KAYIT HATIRLATMA DÖNGÜSÜ
 # ==========================================
-async def clear_old_register_reminder(
-    channel: discord.TextChannel, guild: discord.Guild
-) -> None:
+async def clear_old_register_reminder(channel: discord.TextChannel, guild: discord.Guild) -> None:
     global LAST_REGISTER_MESSAGE_ID
     me = guild.me
     if me is None:
         return
 
-    old_id = LAST_REGISTER_MESSAGE_ID or load_last_register_id()
+    old_id = LAST_REGISTER_MESSAGE_ID
     LAST_REGISTER_MESSAGE_ID = None
-    save_last_register_id(None)
-
     if old_id is not None:
         try:
             msg = await channel.fetch_message(old_id)
-            if msg.author.id == me.id:
+            if msg.author == me:
                 await msg.delete()
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             pass
+
+    # Restart sonrası kalmış eski kayıt hatırlatmasını temizle
+    async for msg in channel.history(limit=25):
+        if msg.author == me and "lütfen kayıt bilgilerinizi giriniz." in msg.content:
+            try:
+                await msg.delete()
+            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+                pass
 
 
 @tasks.loop(minutes=30)
@@ -1288,11 +1271,8 @@ async def register_reminder_loop():
 
     try:
         await clear_old_register_reminder(channel, guild)
-        sent = await channel.send(
-            f"<@&{REGISTER_ROLE_ID}> lütfen kayıt bilgilerinizi giriniz."
-        )
+        sent = await channel.send(f"<@&{REGISTER_ROLE_ID}> lütfen kayıt bilgilerinizi giriniz.")
         LAST_REGISTER_MESSAGE_ID = sent.id
-        save_last_register_id(sent.id)
     except (discord.Forbidden, discord.HTTPException):
         return
 
@@ -1377,4 +1357,4 @@ if not token:
 
 keep_alive()
 bot.run(token)
-```[cite: 4, 5, 6]
+```[cite: 5]
