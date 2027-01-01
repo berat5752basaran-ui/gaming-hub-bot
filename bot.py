@@ -30,16 +30,16 @@ TICKET_LOG_CHANNEL_ID = 1588631288737300594
 TICKET_EMOJI_ID = 1588630681221865555
 TICKET_EMOJI_NAME = "talep"
 TICKET_EMOJI_ANIMATED = False
-TICKET_MARQUEE_SECONDS = 15
+TICKET_MARQUEE_SECONDS = 3
 TICKETS_STATE_FILE = "tickets_state.json"
 
 TICKET_MARQUEE_LINES = [
-    "Gaming Hub TR Destek Talebi — Yardim gereken konuyu kisa ve net yaz.",
-    "Gereksiz ticket acmak uyari sebebidir — Troll ve bos talepler isleme alinmaz.",
-    "Yetkililer en kisa surede donus yapar — Lutfen ayni talebi tekrar acma.",
-    "Tek seferde tek acik talep kurali gecerlidir — Mevcut talebin kapanmadan yeni acilmaz.",
-    "Kapatma ve mesaj kayitlari otomatik loglanir — Transcript log kanalina duser.",
-    "Gaming Hub TR Topluluk — Ses odalari, etkinlikler ve oyun komutlari ! ile calisir.",
+    "Gaming Hub TR Destek Talebi",
+    "Gereksiz ticket açmak uyarı sebebidir",
+    "Yetkililer en kısa sürede dönüş yapar",
+    "Tek seferde tek açık ticket açılabilir",
+    "Kapatılan ticketlar loga düşer",
+    "Ses odaları ve oyunlar ! ile çalışır",
 ]
 
 INFO_REMINDER_CHANNEL_IDS = [
@@ -224,13 +224,15 @@ def get_ticket_emoji() -> discord.PartialEmoji:
 def build_ticket_panel_embed(frame_index: int) -> discord.Embed:
     total = len(TICKET_MARQUEE_LINES)
     idx = frame_index % total
-    prev_line = TICKET_MARQUEE_LINES[(idx - 1) % total]
-    active_line = TICKET_MARQUEE_LINES[idx]
-    next_line = TICKET_MARQUEE_LINES[(idx + 1) % total]
+    line = TICKET_MARQUEE_LINES[idx]
+
+    padded = f"{line}   •   "
+    shift = (frame_index * 2) % len(padded)
+    ticker = (padded[shift:] + padded[:shift])[:42].rstrip()
 
     embed = discord.Embed(
         title=f"{GUILD_NAME} • Destek & Ticket Merkezi",
-        description=f"```\n  {prev_line}\n> {active_line} <\n  {next_line}\n```",
+        description=f"📢 `{ticker}`",
         color=discord.Color.blurple(),
         timestamp=discord.utils.utcnow(),
     )
@@ -243,7 +245,7 @@ def build_ticket_panel_embed(frame_index: int) -> discord.Embed:
         ),
         inline=False,
     )
-    embed.set_footer(text=f"{GUILD_NAME} • Pano Akışı {idx + 1}/{total}")
+    embed.set_footer(text=f"{GUILD_NAME} • {idx + 1}/{total}")
     return embed
 
 
@@ -1611,7 +1613,6 @@ async def clear_old_info_reminders(channel: discord.TextChannel, guild: discord.
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             pass
 
-    # Restart sonrası kalmış eski !rapor / !sesaktif hatırlatmalarını temizle
     async for msg in channel.history(limit=25):
         if msg.author == me and (
             "!rapor @kullanıcı" in msg.content
@@ -1671,7 +1672,6 @@ async def clear_old_register_reminder(channel: discord.TextChannel, guild: disco
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             pass
 
-    # Restart sonrası kalmış eski kayıt hatırlatmasını temizle
     async for msg in channel.history(limit=25):
         if msg.author == me and "lütfen kayıt bilgilerinizi giriniz." in msg.content:
             try:
